@@ -132,6 +132,9 @@ struct OverlayOptions
     std::string microphoneDetail;
     // The console (or file) being played; the quick menu's session line.
     std::string sessionName;
+    // This PC only shows the console's screen: the quick menu says so and
+    // has no microphone row, as nothing here reaches the console.
+    bool screenOnly = false;
     // The stream window's mode and remembered windowed size, for the quick
     // menu's window row.
     core::WindowMode windowMode = core::WindowMode::Fullscreen;

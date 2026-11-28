@@ -1238,6 +1238,29 @@ bool disconnectButton(const Fonts& fonts)
     return activated;
 }
 
+// The console, what this PC does with it and for how long.
+std::string sessionLine(const OverlayOptions& options)
+{
+    const long long minutes = static_cast<long long>(ImGui::GetTime()) / 60;
+
+    if (options.screenOnly)
+    {
+        if (minutes > 0)
+        {
+            return std::format("{} · só a tela, há {} min", options.sessionName, minutes);
+        }
+
+        return std::format("{} · só a tela", options.sessionName);
+    }
+
+    if (minutes > 0)
+    {
+        return std::format("{} · jogando há {} min", options.sessionName, minutes);
+    }
+
+    return std::format("{} · jogando agora", options.sessionName);
+}
+
 void menuHeader(const Fonts& fonts, const OverlayOptions& options)
 {
     const ImVec2 start = ImGui::GetCursorScreenPos();
@@ -1249,15 +1272,8 @@ void menuHeader(const Fonts& fonts, const OverlayOptions& options)
 
     if (!options.sessionName.empty())
     {
-        const long long seconds = static_cast<long long>(ImGui::GetTime());
-        const long long minutes = seconds / 60;
-        const std::string session =
-            minutes > 0
-                ? std::format("{} · jogando há {} min", options.sessionName, minutes)
-                : std::format("{} · jogando agora", options.sessionName);
-
         drawText(drawList, fonts.label, kCaptionSize, ImVec2(start.x + 4.0F, start.y + 31.0F),
-                 kTextMuted, session);
+                 kTextMuted, sessionLine(options));
     }
 
     ImGui::Dummy(ImVec2(width, 52.0F));
@@ -1346,8 +1362,10 @@ MenuResult drawMenu(const Fonts& fonts, const OverlayStats& stats, const Overlay
         spdlog::info("overlay: vsync {}", result.lowestLatency ? "off (lowest latency)" : "on");
     }
 
-    if (toggleRow("microphone-row", fonts, "Microfone", options.microphoneDetail,
-                  !microphoneMuted))
+    const bool microphoneOffered = !options.screenOnly;
+
+    if (microphoneOffered && toggleRow("microphone-row", fonts, "Microfone",
+                                       options.microphoneDetail, !microphoneMuted))
     {
         result.microphoneToggled = true;
     }

@@ -763,6 +763,7 @@ void StreamController::onFirstPicture(std::uint64_t session)
                     .microphoneMuted = settings_.microphoneMuted(),
                     .microphoneDetail = input_.controllerConnected() ? "DualSense" : "Sem controle",
                     .sessionName = target_->name.toStdString(),
+                    .screenOnly = target_->role == remoteplay::StreamRole::ScreenOnly,
                     .windowMode = settings_.video().windowMode,
                     .windowSize = settings_.video().windowSize,
                 },
