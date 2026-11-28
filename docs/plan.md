@@ -9,7 +9,7 @@ DLSS Frame Generation, Reflex + Boost) on the owner's RTX 4060 Laptop GPU.
 
 - [Phases](#phases)
 - [Decisions later phases depend on](#decisions-later-phases-depend-on)
-- [Current: owner checks for 4.1–4.4 and 5.1](#current-owner-checks-for-4144-and-51)
+- [Current: owner checks for 1.12, 4.1–4.4 and 5.1](#current-owner-checks-for-112-4144-and-51)
 - [Auto mode](#auto-mode)
   - [Shared by every step](#shared-by-every-step)
   - [Decisions to review](#decisions-to-review)
@@ -48,6 +48,9 @@ DLSS Frame Generation, Reflex + Boost) on the owner's RTX 4060 Laptop GPU.
   - [x] **1.11 The stats panel tells the game, generated and presented rates**:
         source 60 with a 30 fps game reads game 30, generated 30, displayed
         60, with no repeated frame presented as real.
+  - [x] **1.12 Screen-only stream**: "Transmitir só a tela" in the card's menu
+        streams the picture and sound while the console is played with the
+        controllers connected to it; nothing from the PC reaches the console.
 - [x] **2. RTX features**: image enhancement and lower latency on the RTX.
   - [x] **2.1 Reflex + Boost and the effects pipeline** [auto], with GPU time
         per stage.
@@ -122,6 +125,8 @@ DLSS Frame Generation, Reflex + Boost) on the owner's RTX 4060 Laptop GPU.
   - [ ] **5.3 Streaming on Android**: MediaCodec decoding straight into a
         Surface under the QML window, audio and microphone through SDL3, LAN
         and PSN sessions.
+    - Screen-only sessions (1.12) work there too: the session already ignores
+      the controllers and the microphone for them.
   - [ ] **5.4 Controller and the stream overlay**: Bluetooth controllers
         (DualSense) through SDL3, the Menu rápido and statistics in QML over
         the video, the back button.
@@ -196,9 +201,9 @@ Out of scope for now: capture card input (planned for the future).
 - Builds only in GitHub Actions; the app is tested by running the downloaded
   artifact on the owner's machine.
 
-## Current: owner checks for 4.1–4.4 and 5.1
+## Current: owner checks for 1.12, 4.1–4.4 and 5.1
 
-Built (1.4.0) and green in CI on Windows and Android; the APK is signed with
+Built (1.5.1) and green in CI on Windows and Android; the APK is signed with
 the fixed key (SHA-256
 `97:AF:28:23:80:8F:96:B6:39:C4:64:13:9D:06:A2:63:28:78:64:09:A9:34:FA:DE:81:F4:72:86:9D:95:85:00`)
 and released next to the Windows package. What only the owner can check:
@@ -218,6 +223,16 @@ and released next to the Windows package. What only the owner can check:
    when the LAN doesn't answer (4.4).
 5. The APK installs on the phone and opens on the Consoles page with no RTX
    page (5.1). Discovery, pairing and streaming on Android are 5.2–5.3.
+6. With the DualSense connected to the PS5, "Transmitir só a tela" in the
+   card's menu (shown only when the card can play) streams the picture and
+   sound; the controller on the PS5 plays the game, with its vibration and
+   adaptive triggers; keys, mouse and a controller on the PC move nothing; the
+   log says "Input: screen only" and never "Microphone connected"; the Menu
+   rápido reads "só a tela" with no Microfone row; "Jogar" still plays from the
+   PC as before (1.12). The session announces a DualShock 4
+   (`enable_dualsense` off) so the console keeps the DualSense features for its
+   own controller; if the controller on the PS5 stops responding or loses its
+   haptics, try announcing a DualSense instead.
 
 Once these pass, mark 4 and 5.1 done and remove this section; 5.2 is next.
 
