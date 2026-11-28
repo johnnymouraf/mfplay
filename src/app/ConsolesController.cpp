@@ -313,10 +313,15 @@ void ConsolesController::forget(const QString& key)
 
 void ConsolesController::play(const QString& key)
 {
-    route(key, false);
+    route(key, remoteplay::StreamRole::Play, false);
 }
 
-void ConsolesController::route(const QString& key, bool waited)
+void ConsolesController::playScreenOnly(const QString& key)
+{
+    route(key, remoteplay::StreamRole::ScreenOnly, false);
+}
+
+void ConsolesController::route(const QString& key, remoteplay::StreamRole role, bool waited)
 {
     endLocalWait(key.toStdString());
 
@@ -332,27 +337,27 @@ void ConsolesController::route(const QString& key, bool waited)
     switch (remoteplay::playRouteFor(facts))
     {
     case remoteplay::PlayRoute::Local:
-        playLocal(key);
+        playLocal(key, role);
         break;
     case remoteplay::PlayRoute::WaitForLocal:
-        waitForLocal(key);
+        waitForLocal(key, role);
         break;
     case remoteplay::PlayRoute::Remote:
-        startRemote(key);
+        startRemote(key, role);
         break;
     case remoteplay::PlayRoute::Internet:
-        startInternet(key, true);
+        startInternet(key, true, role);
         break;
     }
 
     refreshModel();
 }
 
-void ConsolesController::waitForLocal(const QString& key)
+void ConsolesController::waitForLocal(const QString& key, remoteplay::StreamRole role)
 {
     const std::string wanted = key.toStdString();
     const std::uint64_t timer = ++timerGeneration_;
-    localWaits_[wanted] = timer;
+    localWaits_[wanted] = {.timer = timer, .role = role};
     markSearching(wanted);
     spdlog::info("{} doesn't answer on the local network yet; waiting for it", wanted);
 
@@ -370,31 +375,31 @@ void ConsolesController::expireLocalWait(const std::string& key, std::uint64_t t
 {
     const auto wait = localWaits_.find(key);
 
-    if (wait == localWaits_.end() || wait->second != timer)
+    if (wait == localWaits_.end() || wait->second.timer != timer)
     {
         return;
     }
 
     spdlog::info("{} didn't answer on the local network in time", key);
-    route(fromUtf8(key), true);
+    route(fromUtf8(key), wait->second.role, true);
 }
 
 void ConsolesController::finishLocalWaits()
 {
-    std::vector<QString> answered;
+    std::vector<std::pair<QString, remoteplay::StreamRole>> answered;
 
-    for (const auto& wait : localWaits_)
+    for (const auto& [key, wait] : localWaits_)
     {
-        if (answersOnLan(fromUtf8(wait.first)))
+        if (answersOnLan(fromUtf8(key)))
         {
-            answered.push_back(fromUtf8(wait.first));
+            answered.emplace_back(fromUtf8(key), wait.role);
         }
     }
 
-    for (const QString& key : answered)
+    for (const auto& [key, role] : answered)
     {
         spdlog::info("{} answers on the local network now", key.toStdString());
-        route(key, false);
+        route(key, role, false);
     }
 }
 
@@ -438,7 +443,7 @@ bool ConsolesController::answersAtRemote(const QString& key)
     });
 }
 
-void ConsolesController::playLocal(const QString& key)
+void ConsolesController::playLocal(const QString& key, remoteplay::StreamRole role)
 {
     const SavedConsole* console = findSaved(key);
     const DiscoveredHost* host = localAnswer(key);
@@ -449,6 +454,7 @@ void ConsolesController::playLocal(const QString& key)
         .host = {},
         .ps5 = true,
         .credentials = std::nullopt,
+        .role = role,
     };
 
     if (console != nullptr)
@@ -476,7 +482,7 @@ bool ConsolesController::playOverInternet(const QString& key)
     // The explicit choice ends a wait for the local network, if one runs.
     endLocalWait(key.toStdString());
     refreshModel();
-    return startInternet(key, false);
+    return startInternet(key, false, remoteplay::StreamRole::Play);
 }
 
 void ConsolesController::pairOverInternet(const QString& key)
@@ -598,7 +604,8 @@ std::optional<remoteplay::PsnTarget> ConsolesController::psnTargetFor(const QStr
     };
 }
 
-bool ConsolesController::startInternet(const QString& key, bool fallback)
+bool ConsolesController::startInternet(const QString& key, bool fallback,
+                                       remoteplay::StreamRole role)
 {
     const SavedConsole* console = findSaved(key);
     std::optional<remoteplay::PsnTarget> psn = psnTargetFor(key);
@@ -618,12 +625,13 @@ bool ConsolesController::startInternet(const QString& key, bool fallback)
         .credentials = console->credentials,
         .psn = std::move(psn),
         .internetFallback = fallback,
+        .role = role,
     });
 
     return true;
 }
 
-void ConsolesController::startRemote(const QString& key)
+void ConsolesController::startRemote(const QString& key, remoteplay::StreamRole role)
 {
     const SavedConsole* console = findSaved(key);
 
@@ -640,6 +648,7 @@ void ConsolesController::startRemote(const QString& key)
         .credentials = console->credentials,
         .remote = true,
         .internetFallback = true,
+        .role = role,
     });
 }
 

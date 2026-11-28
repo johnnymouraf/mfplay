@@ -8,6 +8,7 @@
 #include "remoteplay/ConsoleRegistration.h"
 #include "remoteplay/ConsoleStore.h"
 #include "remoteplay/PsnConnection.h"
+#include "remoteplay/StreamRole.h"
 
 #include <QDateTime>
 #include <QObject>
@@ -97,6 +98,9 @@ public:
     // it doesn't answer within a few seconds, over its remote address if that
     // answers, else over the PSN when the PSN reaches it.
     Q_INVOKABLE void play(const QString& key);
+    // Like `play`, but this PC only shows the console's screen and sends it
+    // nothing: the console is played with the controllers connected to it.
+    Q_INVOKABLE void playScreenOnly(const QString& key);
     // Connects to a paired console through the PSN at once. False, without
     // trying, when the console isn't paired, isn't on the account's PS5 list,
     // there is no valid PSN sign-in or no account ID is saved.
@@ -150,10 +154,10 @@ private:
     // Remembers when the console was last played on.
     void markPlayed(const QString& key);
     // Plays on the route that the console's answer and the wait allow.
-    void route(const QString& key, bool waited);
-    void playLocal(const QString& key);
+    void route(const QString& key, remoteplay::StreamRole role, bool waited);
+    void playLocal(const QString& key, remoteplay::StreamRole role);
     // Shows the card as searching while the local network has its chance.
-    void waitForLocal(const QString& key);
+    void waitForLocal(const QString& key, remoteplay::StreamRole role);
     // Forgets a wait for the local network and the searching it showed.
     void endLocalWait(const std::string& key);
     // Gives up on the local network for a console that didn't answer in time.
@@ -167,11 +171,11 @@ private:
     // Whether the console's remote address answers now, as a ready console.
     [[nodiscard]] bool answersAtRemote(const QString& key);
     // Plays a paired console at its remote address, over the internet.
-    void startRemote(const QString& key);
+    void startRemote(const QString& key, remoteplay::StreamRole role);
     // The PSN route to a paired console, when it can be used now.
     [[nodiscard]] std::optional<remoteplay::PsnTarget> psnTargetFor(const QString& key);
     // False when the PSN route can't be used.
-    bool startInternet(const QString& key, bool fallback);
+    bool startInternet(const QString& key, bool fallback, remoteplay::StreamRole role);
     // The account the PSN routes use: the one the sign-in gave, else the saved one.
     [[nodiscard]] std::optional<remoteplay::AccountId> psnAccountId() const;
     [[nodiscard]] const remoteplay::PsnDevice* findUnpairedPsn(const QString& key) const;
@@ -208,8 +212,13 @@ private:
     // the wait.
     std::map<std::string, std::uint64_t> searching_;
     std::map<std::string, std::uint64_t> waking_;
-    // The consoles a Play press waits for on the local network.
-    std::map<std::string, std::uint64_t> localWaits_;
+    // A Play press waiting for its console on the local network.
+    struct LocalWait
+    {
+        std::uint64_t timer = 0;
+        remoteplay::StreamRole role = remoteplay::StreamRole::Play;
+    };
+    std::map<std::string, LocalWait> localWaits_;
     std::uint64_t timerGeneration_ = 0;
     QTimer clockTimer_;
     DiscoveryStatus discoveryStatus_ = DiscoveryStatus::Unavailable;

@@ -6,6 +6,7 @@
 #include "remoteplay/Console.h"
 #include "remoteplay/ConsoleRegistration.h"
 #include "remoteplay/PsnConnection.h"
+#include "remoteplay/StreamRole.h"
 
 #include <cstdint>
 #include <expected>
@@ -77,6 +78,9 @@ struct SessionRequest
     Credentials credentials;
     core::VideoSettings video;
     core::AudioSettings audio;
+    // With ScreenOnly the session ignores `gamepads` and `keyboardMouse` and
+    // never opens the microphone.
+    StreamRole role = StreamRole::Play;
     // The controllers that drive the console; owned by the app. May be null.
     input::GamepadManager* gamepads = nullptr;
     // The keyboard and mouse the stream window records. May be null.

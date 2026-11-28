@@ -366,6 +366,7 @@ FocusScope {
         property bool consolePaired
         property bool consoleInternet
         property bool consolePsnOnly
+        property bool consolePlayable
 
         function openFor(card, anchor) {
             cardMenu.consoleKey = card.key;
@@ -374,10 +375,19 @@ FocusScope {
             cardMenu.consolePaired = card.paired;
             cardMenu.consoleInternet = card.internetOffered;
             cardMenu.consolePsnOnly = card.psnOnly;
+            cardMenu.consolePlayable = card.status === "ready" || card.internetOffered;
             cardMenu.parent = anchor;
             cardMenu.x = anchor.width - cardMenu.width;
             cardMenu.y = anchor.height + Theme.space1;
             cardMenu.open();
+        }
+
+        MenuRow {
+            text: "Transmitir só a tela"
+            iconName: "monitor-play"
+            visible: cardMenu.consolePlayable
+            height: visible ? implicitHeight : 0
+            onTriggered: page.consoles.playScreenOnly(cardMenu.consoleKey)
         }
 
         MenuRow {

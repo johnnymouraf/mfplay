@@ -178,9 +178,11 @@ struct StreamSession::State
     ChiakiLogSink logSink;
     std::unique_ptr<media::VideoDecoding> decoder;
     std::shared_ptr<core::StreamMetrics> metrics;
+    StreamRole role = StreamRole::Play;
     input::GamepadManager* gamepads = nullptr;
     input::KeyboardMouseInput* keyboardMouse = nullptr;
     std::unique_ptr<audio::AudioOutput> audioOutput;
+    // Null in a screen-only session.
     std::unique_ptr<audio::Microphone> microphone;
     std::unique_ptr<audio::Haptics> haptics;
     ChiakiOpusDecoder opusDecoder{};
@@ -479,6 +481,13 @@ std::expected<void, std::string> StreamSession::State::startChiaki(ChiakiConnect
     }
 
     started = true;
+
+    if (role == StreamRole::ScreenOnly)
+    {
+        spdlog::info("Input: screen only, nothing from this PC reaches the console");
+        return {};
+    }
+
     startInput();
     spdlog::info("Input: the controller state is sampled right before each send, every 4 ms");
 
@@ -660,6 +669,11 @@ void StreamSession::State::inputLoop(const std::stop_token& stop)
 
 void StreamSession::State::connectMicrophone()
 {
+    if (microphone == nullptr)
+    {
+        return;
+    }
+
     const std::scoped_lock lock(microphoneMutex);
     controlConnected = true;
 
@@ -934,8 +948,14 @@ std::expected<std::unique_ptr<StreamSession>, std::string> StreamSession::start(
     state->events = std::move(events);
     state->host = request.host;
     state->destination = destinationOf(request);
-    state->gamepads = request.gamepads;
-    state->keyboardMouse = request.keyboardMouse;
+    state->role = request.role;
+
+    if (request.role == StreamRole::Play)
+    {
+        state->gamepads = request.gamepads;
+        state->keyboardMouse = request.keyboardMouse;
+    }
+
     state->metrics = request.metrics;
     state->microphoneMuted = request.audio.microphoneMuted;
 
@@ -999,10 +1019,13 @@ std::expected<std::unique_ptr<StreamSession>, std::string> StreamSession::start(
             }
         });
 
-    state->microphone = std::make_unique<audio::Microphone>(
-        request.audio.microphoneDevice,
-        [raw](std::span<const std::int16_t> frames) { raw->encodeMicrophone(frames); });
-    state->microphone->setOnLost([raw] { raw->handleMicrophoneLost(); });
+    if (request.role == StreamRole::Play)
+    {
+        state->microphone = std::make_unique<audio::Microphone>(
+            request.audio.microphoneDevice,
+            [raw](std::span<const std::int16_t> frames) { raw->encodeMicrophone(frames); });
+        state->microphone->setOnLost([raw] { raw->handleMicrophoneLost(); });
+    }
 
     ChiakiConnectInfo info{};
     info.ps5 = request.ps5;
@@ -1012,7 +1035,10 @@ std::expected<std::unique_ptr<StreamSession>, std::string> StreamSession::start(
     std::memcpy(info.morning, request.credentials.rpKey.data(), sizeof(info.morning));
     info.video_profile = chiakiProfileOf(profile);
     info.video_profile_auto_downgrade = true;
-    info.enable_dualsense = true;
+    // chiaki always announces a controller here; in a screen-only session it
+    // is a DualShock 4, so the console keeps the DualSense features (haptics,
+    // adaptive triggers) for the controller connected to it.
+    info.enable_dualsense = request.role == StreamRole::Play;
     info.audio_video_disabled = CHIAKI_NONE_DISABLED;
     info.packet_loss_max = kPacketLossMax;
     info.enable_idr_on_fec_failure = true;
@@ -1055,6 +1081,11 @@ StreamSession::~StreamSession() = default;
 
 void StreamSession::setMicrophoneMuted(bool muted)
 {
+    if (state_->microphone == nullptr)
+    {
+        return;
+    }
+
     const std::scoped_lock lock(state_->microphoneMutex);
 
     if (state_->microphoneMuted == muted)

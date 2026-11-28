@@ -41,6 +41,7 @@ add_library(mfplay_remoteplay STATIC
     PsnTokenStore.cpp
     PsnTokenStore.h
     SecretProtector.h
+    StreamRole.h
     StreamSession.cpp
     StreamSession.h)
 add_library(MFPlay::remoteplay ALIAS mfplay_remoteplay)

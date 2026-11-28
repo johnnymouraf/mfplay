@@ -86,6 +86,7 @@ public:
         // The console didn't answer the local network in time, so the session
         // goes over the internet (the remote address or the PSN).
         bool internetFallback = false;
+        remoteplay::StreamRole role = remoteplay::StreamRole::Play;
     };
 
     // Gets the pairing a registration over the PSN made.

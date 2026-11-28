@@ -413,7 +413,9 @@ void StreamController::setAccessTokenSource(std::function<std::string()> source)
 
 void StreamController::play(Target target)
 {
-    spdlog::info("Play requested on {}", target.key.toStdString());
+    const bool screenOnly = target.role == remoteplay::StreamRole::ScreenOnly;
+    spdlog::info("Play requested on {}{}", target.key.toStdString(),
+                 screenOnly ? " (screen only)" : "");
 #if defined(_WIN32)
     mainWindow_ = focusedWindow();
 #endif
@@ -522,7 +524,12 @@ void StreamController::startSession()
     }
 
     metrics_ = std::make_shared<core::StreamMetrics>();
-    keyboardMouse_ = std::make_shared<input::KeyboardMouseInput>(settings_.keyboardMouse());
+
+    // Without it the stream window records no keys or mouse for the console.
+    if (target.role == remoteplay::StreamRole::Play)
+    {
+        keyboardMouse_ = std::make_shared<input::KeyboardMouseInput>(settings_.keyboardMouse());
+    }
 
     const remoteplay::SessionRequest request{
         .host = target.host,
@@ -531,6 +538,7 @@ void StreamController::startSession()
         .credentials = target.credentials.value_or(remoteplay::Credentials{}),
         .video = settings_.video(),
         .audio = settings_.audio(),
+        .role = target.role,
         .gamepads = input_.gamepads(),
         .keyboardMouse = keyboardMouse_.get(),
         .metrics = metrics_,
