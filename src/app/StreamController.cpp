@@ -406,7 +406,8 @@ bool StreamController::signInNeeded() const
            psnFailure_->kind == remoteplay::PsnFailureKind::Rejected;
 }
 
-void StreamController::setAccessTokenSource(std::function<std::string()> source)
+void StreamController::setAccessTokenSource(
+    std::function<std::string(const remoteplay::AccountId&)> source)
 {
     accessTokenSource_ = std::move(source);
 }
@@ -882,7 +883,7 @@ bool StreamController::renewAccessToken()
         return true;
     }
 
-    std::string token = accessTokenSource_();
+    std::string token = accessTokenSource_(target_->psn->accountId);
 
     if (token.empty())
     {

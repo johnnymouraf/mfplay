@@ -28,6 +28,8 @@ add_library(mfplay_remoteplay STATIC
     HostAddress.h
     Pin.cpp
     Pin.h
+    PsnAccounts.cpp
+    PsnAccounts.h
     PsnConnection.cpp
     PsnConnection.h
     PsnDevices.cpp

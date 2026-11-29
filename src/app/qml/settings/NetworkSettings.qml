@@ -3,9 +3,9 @@ import QtQuick.Layouts
 import QtQuick.Templates as T
 import MFPlay
 
-// Configurações › Rede: the bitrate the local stream uses, the account that
-// fills the pairing's Account ID and, for internet play, the remote bitrate and
-// address.
+// Configurações › Rede: the bitrate the local stream uses, the PSN accounts
+// that pairing and internet play use and, for internet play, the remote
+// bitrate and address.
 ColumnLayout {
     id: section
 
@@ -18,10 +18,15 @@ ColumnLayout {
                                       || section.psnState === PsnLoginClient.Exchanging
     readonly property bool exchanging: section.psnState === PsnLoginClient.Exchanging
     readonly property bool loginFailed: section.psnState === PsnLoginClient.Failed
-    readonly property string savedAccount: section.consoles.savedAccountId
-    readonly property string account: section.psn.accountId.length > 0
-                                       ? section.psn.accountId : section.savedAccount
-    readonly property bool signedIn: section.account.length > 0
+    readonly property var accounts: section.psn.accounts
+    readonly property int connectedCount: section.accounts.filter(account => account.signedIn).length
+    readonly property string connectedText: {
+        if (section.connectedCount === 0) {
+            return "Nenhuma conectada";
+        }
+
+        return section.connectedCount === 1 ? "1 conectada" : `${section.connectedCount} conectadas`;
+    }
 
     spacing: Theme.space2
 
@@ -134,15 +139,15 @@ ColumnLayout {
                         spacing: Theme.space2
 
                         AppText {
-                            text: "Conta PSN"
+                            text: "Contas PSN"
                             textStyle: "labelLarge"
                         }
 
                         StatusTag {
                             Layout.alignment: Qt.AlignVCenter
-                            iconName: section.signedIn ? "user-check" : "user-x"
-                            text: section.signedIn ? "Conectada" : "Não conectada"
-                            textColor: section.signedIn ? Theme.ready : Theme.offline
+                            iconName: section.connectedCount > 0 ? "user-check" : "user-x"
+                            text: section.connectedText
+                            textColor: section.connectedCount > 0 ? Theme.ready : Theme.offline
                         }
 
                         Item {
@@ -152,9 +157,7 @@ ColumnLayout {
 
                     AppText {
                         Layout.fillWidth: true
-                        text: section.signedIn
-                              ? `Conta ${section.account}. Para jogar fora de casa sem configurar o roteador. Também preenche o Account ID sozinho.`
-                              : "Para jogar fora de casa sem configurar o roteador. Também preenche o Account ID sozinho."
+                        text: "Para jogar fora de casa sem configurar o roteador e para escolher a conta ao parear um console. Cada console usa a conta com que foi pareado."
                         textStyle: "bodyMedium"
                         color: Theme.textMuted
                         wrapMode: Text.WordWrap
@@ -176,8 +179,23 @@ ColumnLayout {
                     visible: !section.loggingIn
                     variant: "secondary"
                     iconName: "log-in"
-                    text: "Entrar na PSN"
+                    text: section.accounts.length > 0 ? "Adicionar conta" : "Entrar na PSN"
                     onClicked: section.startLogin()
+                }
+            }
+
+            Repeater {
+                model: section.accounts
+
+                delegate: PsnAccountRow {
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space2
+                    name: modelData.name
+                    detail: modelData.detail
+                    signedIn: modelData.signedIn
+                    onForgetRequested: section.psn.forget(modelData.accountId)
                 }
             }
 

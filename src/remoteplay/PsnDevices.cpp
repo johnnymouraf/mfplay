@@ -82,6 +82,24 @@ std::expected<std::vector<PsnDevice>, std::string> listPsnDevices(std::string_vi
     return devices;
 }
 
+std::vector<PsnDevice> mergePsnListings(std::span<const std::vector<PsnDevice>> listings)
+{
+    std::vector<PsnDevice> merged;
+
+    for (const std::vector<PsnDevice>& listing : listings)
+    {
+        for (const PsnDevice& device : listing)
+        {
+            if (!std::ranges::contains(merged, device.duid, &PsnDevice::duid))
+            {
+                merged.push_back(device);
+            }
+        }
+    }
+
+    return merged;
+}
+
 std::vector<PsnMatch> matchPsnDevices(std::span<const PsnDevice> devices,
                                       std::span<const SavedConsole> consoles)
 {

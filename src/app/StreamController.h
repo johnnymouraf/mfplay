@@ -120,9 +120,9 @@ public:
     // Whether the session pairs a console instead of streaming from it.
     [[nodiscard]] bool registering() const;
 
-    // Where the PSN connections get the sign-in's current access token; empty
-    // once the sign-in has expired.
-    void setAccessTokenSource(std::function<std::string()> source);
+    // Where the PSN connections get an account's current access token; empty
+    // once its sign-in has expired or was forgotten.
+    void setAccessTokenSource(std::function<std::string(const remoteplay::AccountId&)> source);
 
     // Ends any session and connects to the target; a console that isn't
     // paired fails at once.
@@ -192,7 +192,7 @@ private:
     bool registering_ = false;
     bool registered_ = false;
     PairedHandler onPaired_;
-    std::function<std::string()> accessTokenSource_;
+    std::function<std::string(const remoteplay::AccountId&)> accessTokenSource_;
 #if defined(_WIN32)
     std::optional<render::GpuDevice> gpu_;
     std::shared_ptr<render::FrameMailbox> mailbox_;

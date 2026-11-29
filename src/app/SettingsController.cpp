@@ -1070,6 +1070,22 @@ void SettingsController::recordPsnSignIn(std::optional<std::int64_t> tokenExpiry
     save();
 }
 
+void SettingsController::recordPsnSignOut()
+{
+    core::PsnSettings psn = settings_.psn;
+    psn.signedIn = false;
+    psn.tokenExpiry.reset();
+
+    if (psn == settings_.psn)
+    {
+        return;
+    }
+
+    settings_.psn = psn;
+    spdlog::info("No PSN account is signed in anymore");
+    save();
+}
+
 std::string SettingsController::clientDuid()
 {
     const auto duid = remoteplay::resolveClientDuid(settings_.psn.clientDuid,

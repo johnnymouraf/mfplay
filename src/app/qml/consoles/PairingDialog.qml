@@ -45,8 +45,39 @@ DialogShell {
     ]
     readonly property string failureText:
         dialog.pairing.failureTitle + ". " + dialog.pairing.failureMessage
+    // The signed-in accounts the PSN has named, newest first.
+    readonly property var knownAccounts: dialog.psnLogin.accounts
+        .filter(account => account.accountId.length > 0)
+    readonly property var accountOptions: dialog.knownAccounts
+        .map(account => ({ label: account.name, value: account.accountId }))
+        .concat([{ label: "Outra conta", value: "" }])
+    readonly property bool choosingAccount: dialog.knownAccounts.length > 1
+    // The account the typed ID belongs to, or empty for another one.
+    readonly property string chosenAccount: {
+        const typed = accountField.text;
+
+        return dialog.knownAccounts.some(account => account.accountId === typed) ? typed : "";
+    }
 
     signal paired(string key, string name)
+
+    // The newest signed-in account, else the one the last pairing used.
+    function defaultAccountId() {
+        if (dialog.knownAccounts.length > 0) {
+            return dialog.knownAccounts[0].accountId;
+        }
+
+        return dialog.consoles.savedAccountId;
+    }
+
+    function chooseAccount(accountId) {
+        accountField.text = accountId;
+        accountField.errorText = "";
+
+        if (accountId.length === 0) {
+            accountField.focusInput();
+        }
+    }
 
     function openFor(key, name) {
         dialog.pairing.reset();
@@ -55,7 +86,7 @@ DialogShell {
         dialog.consoleName = name;
         dialog.step = "account";
         dialog.pinErrorText = "";
-        accountField.text = dialog.consoles.savedAccountId;
+        accountField.text = dialog.defaultAccountId();
         accountField.errorText = "";
         redirectField.text = "";
         redirectField.errorText = "";
@@ -96,7 +127,7 @@ DialogShell {
 
     function resetPsn() {
         dialog.psnLogin.reset();
-        accountField.text = dialog.consoles.savedAccountId;
+        accountField.text = dialog.defaultAccountId();
         accountField.errorText = "";
         dialog.focusAccountAction();
     }
@@ -229,6 +260,24 @@ DialogShell {
         AppText {
             Layout.fillWidth: true
             text: "Para jogar remotamente, o PS5 precisa reconhecer este PC. Informe o Account ID da sua conta PSN; ele fica salvo só neste PC."
+            textStyle: "bodyMedium"
+            color: Theme.textMuted
+            wrapMode: Text.WordWrap
+        }
+
+        Select {
+            Layout.fillWidth: true
+            visible: dialog.choosingAccount
+            label: "Conta da PSN"
+            options: dialog.accountOptions
+            currentValue: dialog.chosenAccount
+            onActivated: value => dialog.chooseAccount(value)
+        }
+
+        AppText {
+            Layout.fillWidth: true
+            visible: dialog.choosingAccount
+            text: "Escolha a mesma conta com que vai gerar o código no PS5."
             textStyle: "bodyMedium"
             color: Theme.textMuted
             wrapMode: Text.WordWrap

@@ -2,6 +2,10 @@
 
 #include "remoteplay/ConsoleMerge.h"
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace mfplay::remoteplay;
@@ -63,4 +67,21 @@ TEST_CASE("A name shared by several devices or paired consoles is ambiguous")
 
     CHECK(matchPsnDevices(twinDevices, oneConsole).empty());
     CHECK(matchPsnDevices(oneDevice, twinConsoles).empty());
+}
+
+TEST_CASE("A PS5 that two accounts list appears once, under the first account")
+{
+    const AccountId first{1, 0, 0, 0, 0, 0, 0, 0};
+    const AccountId second{2, 0, 0, 0, 0, 0, 0, 0};
+    const std::vector<std::vector<PsnDevice>> listings{
+        {{.name = "PS5-001", .duid = "aa", .account = first}},
+        {{.name = "PS5-001", .duid = "aa", .account = second},
+         {.name = "PS5-002", .duid = "bb", .account = second}},
+    };
+
+    const std::vector<PsnDevice> merged = mergePsnListings(listings);
+
+    REQUIRE(merged.size() == 2);
+    CHECK(merged.at(0) == PsnDevice{.name = "PS5-001", .duid = "aa", .account = first});
+    CHECK(merged.at(1) == PsnDevice{.name = "PS5-002", .duid = "bb", .account = second});
 }

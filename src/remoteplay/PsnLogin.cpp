@@ -270,7 +270,35 @@ std::string refreshTokenBody(std::string_view refreshToken)
                        formEncode(refreshToken), kPsnScope, kPsnRedirectUri);
 }
 
-std::expected<std::string, UserInfoError> parseUserIdResponse(std::string_view json)
+namespace
+{
+
+// The endpoint sends the user ID as a string or as a number.
+std::optional<std::string> userIdOf(const Json& root)
+{
+    const auto userId = root.find("user_id");
+
+    if (userId == root.end())
+    {
+        return std::nullopt;
+    }
+
+    if (userId->is_number_integer())
+    {
+        return userId->dump();
+    }
+
+    if (!userId->is_string() || userId->get<std::string>().empty())
+    {
+        return std::nullopt;
+    }
+
+    return userId->get<std::string>();
+}
+
+} // namespace
+
+std::expected<PsnUserInfo, UserInfoError> parseUserInfoResponse(std::string_view json)
 {
     const Json root = Json::parse(json, nullptr, false);
 
@@ -281,33 +309,25 @@ std::expected<std::string, UserInfoError> parseUserIdResponse(std::string_view j
 
     try
     {
-        const auto userId = root.find("user_id");
+        const std::optional<std::string> userId = userIdOf(root);
 
-        if (userId == root.end())
+        if (!userId)
         {
             return std::unexpected(UserInfoError::MissingUserId);
         }
 
-        if (userId->is_string())
-        {
-            const std::string text = userId->get<std::string>();
+        const auto onlineId = root.find("online_id");
+        const bool named = onlineId != root.end() && onlineId->is_string();
 
-            if (!text.empty())
-            {
-                return text;
-            }
-        }
-        else if (userId->is_number_integer())
-        {
-            return userId->dump();
-        }
+        return PsnUserInfo{
+            .userId = *userId,
+            .onlineId = named ? onlineId->get<std::string>() : std::string(),
+        };
     }
     catch (const Json::exception&)
     {
         return std::unexpected(UserInfoError::MissingUserId);
     }
-
-    return std::unexpected(UserInfoError::MissingUserId);
 }
 
 std::expected<AccountId, AccountIdError> accountIdFromUserId(std::string_view userId)

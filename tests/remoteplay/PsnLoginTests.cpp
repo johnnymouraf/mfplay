@@ -138,17 +138,18 @@ TEST_CASE("The code and refresh bodies carry chiaki's parameters")
           "&redirect_uri=https://remoteplay.dl.playstation.net/remoteplay/redirect");
 }
 
-TEST_CASE("The user info response gives the user ID")
+TEST_CASE("The user info response gives the user ID and the PSN name")
 {
-    const auto userId = parseUserIdResponse(
+    const auto user = parseUserInfoResponse(
         R"({"user_id":"1234567890123456789","online_id":"someone"})");
 
-    REQUIRE(userId);
-    CHECK(*userId == "1234567890123456789");
-    CHECK(parseUserIdResponse(R"({"user_id":258})") == std::string("258"));
-    CHECK(parseUserIdResponse(R"({"online_id":"someone"})") ==
+    REQUIRE(user);
+    CHECK(*user == PsnUserInfo{.userId = "1234567890123456789", .onlineId = "someone"});
+    CHECK(parseUserInfoResponse(R"({"user_id":258})") ==
+          PsnUserInfo{.userId = "258", .onlineId = {}});
+    CHECK(parseUserInfoResponse(R"({"online_id":"someone"})") ==
           std::unexpected(UserInfoError::MissingUserId));
-    CHECK(parseUserIdResponse("not json") == std::unexpected(UserInfoError::NotJson));
+    CHECK(parseUserInfoResponse("not json") == std::unexpected(UserInfoError::NotJson));
 }
 
 TEST_CASE("The user ID becomes the pairing's Account ID")

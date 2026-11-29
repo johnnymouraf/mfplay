@@ -176,8 +176,9 @@ private:
     [[nodiscard]] std::optional<remoteplay::PsnTarget> psnTargetFor(const QString& key);
     // False when the PSN route can't be used.
     bool startInternet(const QString& key, bool fallback, remoteplay::StreamRole role);
-    // The account the PSN routes use: the one the sign-in gave, else the saved one.
-    [[nodiscard]] std::optional<remoteplay::AccountId> psnAccountId() const;
+    // The account whose sign-in the console's PSN routes use.
+    [[nodiscard]] std::optional<remoteplay::AccountId> pairedAccountOf(
+        const remoteplay::SavedConsole& console) const;
     [[nodiscard]] const remoteplay::PsnDevice* findUnpairedPsn(const QString& key) const;
     // Saves a console registered over the PSN, as paired, under its MAC.
     void storeRegistration(const remoteplay::PairedConsole& paired,

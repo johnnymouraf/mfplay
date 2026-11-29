@@ -21,6 +21,7 @@ add_executable(mfplay_tests
     remoteplay/HostAddressTests.cpp
     remoteplay/PairingFailureTests.cpp
     remoteplay/PinTests.cpp
+    remoteplay/PsnAccountsTests.cpp
     remoteplay/PsnConnectionTests.cpp
     remoteplay/PsnDevicesTests.cpp
     remoteplay/PsnPairingTests.cpp

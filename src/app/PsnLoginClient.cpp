@@ -10,6 +10,7 @@
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +28,8 @@ namespace
 {
 
 using namespace Qt::StringLiterals;
+using remoteplay::Clock;
+using remoteplay::PsnAccount;
 
 constexpr int kRequestTimeoutMs = 15000;
 constexpr int kServerErrorStatus = 500;
@@ -34,7 +37,7 @@ constexpr int kOkStatus = 200;
 constexpr int kBadRequestStatus = 400;
 // The access token is renewed this long before it expires.
 constexpr auto kRenewalMargin = std::chrono::minutes(5);
-// A renewal that has to wait for a sign-in in progress asks again in a minute.
+// A renewal the network or the PSN turned down is tried again after a minute.
 constexpr int kRenewalRetryMs = 60000;
 
 struct FailureText
@@ -92,9 +95,85 @@ std::string_view textOf(const QByteArray& bytes)
     return {bytes.constData(), static_cast<std::size_t>(bytes.size())};
 }
 
-std::int64_t secondsOf(remoteplay::Clock::time_point time)
+std::int64_t secondsOf(Clock::time_point time)
 {
     return std::chrono::duration_cast<std::chrono::seconds>(time.time_since_epoch()).count();
+}
+
+// How an account is told apart in memory and in the interface: its Base64 ID,
+// or empty for the one sign-in a version 1 file kept, until the PSN names it.
+std::string keyOf(const PsnAccount& account)
+{
+    return account.accountId ? remoteplay::formatAccountId(*account.accountId) : std::string();
+}
+
+remoteplay::PsnTokens tokensFrom(const remoteplay::PsnTokenResponse& response,
+                                 std::string previousRefreshToken)
+{
+    return {
+        .accessToken = response.accessToken,
+        .refreshToken =
+            response.refreshToken.empty() ? std::move(previousRefreshToken) : response.refreshToken,
+        .expiry = Clock::now() + response.expiresIn,
+    };
+}
+
+// What a finished request gave; the reply itself is released.
+struct ReplyOutcome
+{
+    QByteArray body;
+    int status = 0;
+    bool timedOut = false;
+    // No HTTP answer at all.
+    bool unreachable = false;
+    QString errorText;
+};
+
+ReplyOutcome takeReply(QNetworkReply* reply)
+{
+    ReplyOutcome outcome{
+        .body = reply->readAll(),
+        .status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+        .timedOut = reply->property("timedOut").toBool(),
+        .unreachable = false,
+        .errorText = reply->errorString(),
+    };
+    outcome.unreachable = outcome.status == 0 && reply->error() != QNetworkReply::NoError;
+    reply->deleteLater();
+
+    return outcome;
+}
+
+// A renewal worth trying again later: the PSN didn't refuse the refresh token.
+bool transientFailure(const ReplyOutcome& outcome)
+{
+    return outcome.timedOut || outcome.unreachable || outcome.status >= kServerErrorStatus;
+}
+
+struct AccountName
+{
+    remoteplay::AccountId accountId{};
+    std::string onlineId;
+};
+
+// The account a token info answer names; absent when it names none.
+std::optional<AccountName> accountNamed(const QByteArray& body)
+{
+    const auto user = remoteplay::parseUserInfoResponse(textOf(body));
+
+    if (!user)
+    {
+        return std::nullopt;
+    }
+
+    const auto accountId = remoteplay::accountIdFromUserId(user->userId);
+
+    if (!accountId)
+    {
+        return std::nullopt;
+    }
+
+    return AccountName{.accountId = *accountId, .onlineId = user->onlineId};
 }
 
 } // namespace
@@ -107,7 +186,7 @@ PsnLoginClient::PsnLoginClient(SettingsController& settings,
       network_(std::make_unique<QNetworkAccessManager>(this))
 {
     renewal_.setSingleShot(true);
-    connect(&renewal_, &QTimer::timeout, this, &PsnLoginClient::renewDueToken);
+    connect(&renewal_, &QTimer::timeout, this, &PsnLoginClient::renewDueTokens);
 
     if (settings_.clientDuid().empty())
     {
@@ -119,24 +198,20 @@ PsnLoginClient::PsnLoginClient(SettingsController& settings,
         return;
     }
 
-    stored_ = store_->load();
+    accounts_ = store_->load();
+    spdlog::info("{} PSN account(s) signed in on this PC", accounts_.size());
 
-    if (stored_.accessToken.empty() || stored_.refreshToken.empty())
+    const auto now = Clock::now();
+
+    for (const PsnAccount& account : accounts_)
     {
-        return;
+        if (!account.accountId && !remoteplay::validAccessToken(account, now).empty())
+        {
+            identifyAccount(keyOf(account));
+        }
     }
 
-    const auto now = remoteplay::Clock::now();
-
-    if (stored_.expiry && now < *stored_.expiry)
-    {
-        spdlog::info("The stored PSN token is still valid until {}",
-                     formatExpiry(*stored_.expiry).toStdString());
-        scheduleRenewal();
-        return;
-    }
-
-    refreshStoredTokens();
+    renewDueTokens();
 }
 
 PsnLoginClient::~PsnLoginClient() = default;
@@ -156,13 +231,6 @@ QString PsnLoginClient::failureMessage() const
     return failureText(failure_).message;
 }
 
-std::string PsnLoginClient::validAccessToken() const
-{
-    const bool valid = stored_.expiry && remoteplay::Clock::now() < *stored_.expiry;
-
-    return valid ? stored_.accessToken : std::string();
-}
-
 QString PsnLoginClient::accountId() const
 {
     return accountId_;
@@ -171,6 +239,67 @@ QString PsnLoginClient::accountId() const
 QString PsnLoginClient::expiryText() const
 {
     return expiryText_;
+}
+
+QVariantList PsnLoginClient::accountList() const
+{
+    const auto now = Clock::now();
+    QVariantList list;
+
+    for (const PsnAccount& account : accounts_)
+    {
+        const QString key = QString::fromStdString(keyOf(account));
+        const bool signedIn = !remoteplay::validAccessToken(account, now).empty();
+
+        QString name = u"Conta PSN"_s;
+        QString detail = u"Confirmando a conta com a PSN…"_s;
+
+        if (!account.onlineId.empty())
+        {
+            name = QString::fromStdString(account.onlineId);
+        }
+        else if (account.accountId)
+        {
+            name = u"Account ID %1"_s.arg(key);
+        }
+
+        if (account.accountId && signedIn)
+        {
+            detail = u"Account ID %1 · acesso válido até %2"_s.arg(
+                key, formatExpiry(*account.tokens.expiry));
+        }
+        else if (account.accountId)
+        {
+            detail = u"Account ID %1 · o login expirou; entre de novo com esta conta"_s.arg(key);
+        }
+
+        list.append(QVariantMap{
+            {u"accountId"_s, key},
+            {u"name"_s, name},
+            {u"signedIn"_s, signedIn},
+            {u"detail"_s, detail},
+        });
+    }
+
+    return list;
+}
+
+const std::vector<PsnAccount>& PsnLoginClient::accounts() const
+{
+    return accounts_;
+}
+
+std::string PsnLoginClient::accessTokenFor(const remoteplay::AccountId& accountId) const
+{
+    const auto account = std::ranges::find(accounts_, std::optional(accountId),
+                                           &PsnAccount::accountId);
+
+    if (account == accounts_.end())
+    {
+        return {};
+    }
+
+    return remoteplay::validAccessToken(*account, Clock::now());
 }
 
 void PsnLoginClient::start()
@@ -237,42 +366,26 @@ void PsnLoginClient::reset()
     setState(State::Idle);
 }
 
-void PsnLoginClient::refreshStoredTokens()
+void PsnLoginClient::forget(const QString& accountId)
 {
-    if (!store_ || stored_.refreshToken.empty())
+    const std::string key = accountId.toStdString();
+    const auto removed = std::erase_if(accounts_, [&key](const PsnAccount& account)
+                                       { return keyOf(account) == key; });
+
+    if (removed == 0)
     {
         return;
     }
 
-    const std::uint64_t attempt = ++attempt_;
-    abortPending();
-    spdlog::info("Refreshing the PSN token");
-    postToken(remoteplay::refreshTokenBody(stored_.refreshToken), attempt, true);
-}
+    spdlog::info("A PSN account was forgotten on this PC");
 
-void PsnLoginClient::scheduleRenewal()
-{
-    if (!stored_.expiry || stored_.refreshToken.empty())
+    if (accountId_ == accountId)
     {
-        return;
+        reset();
     }
 
-    const auto untilRenewal = std::chrono::duration_cast<std::chrono::milliseconds>(
-        *stored_.expiry - kRenewalMargin - remoteplay::Clock::now());
-    const auto wait = std::max(untilRenewal, std::chrono::milliseconds(0));
-    renewal_.start(static_cast<int>(wait.count()));
-}
-
-void PsnLoginClient::renewDueToken()
-{
-    // A sign-in in progress owns the pending requests; the renewal waits for it.
-    if (state_ == State::Waiting || state_ == State::Exchanging)
-    {
-        renewal_.start(kRenewalRetryMs);
-        return;
-    }
-
-    refreshStoredTokens();
+    commitAccounts();
+    scheduleRenewal();
 }
 
 void PsnLoginClient::exchangeCode(const std::string& code)
@@ -282,275 +395,133 @@ void PsnLoginClient::exchangeCode(const std::string& code)
     failure_ = Failure::Unknown;
     spdlog::info("Exchanging the PSN redirect code for tokens");
     setState(State::Exchanging);
-    postToken(remoteplay::authorizationCodeBody(code), attempt, false);
-}
 
-void PsnLoginClient::postToken(std::string body, std::uint64_t attempt, bool refresh)
-{
-    QNetworkRequest request{QUrl(QString::fromStdString(std::string(remoteplay::kPsnTokenUrl)))};
-    request.setRawHeader("Authorization",
-                         QByteArray::fromStdString(remoteplay::psnBasicAuthHeader()));
-    request.setHeader(QNetworkRequest::ContentTypeHeader,
-                       QStringLiteral("application/x-www-form-urlencoded"));
-
-    QNetworkReply* reply = network_->post(request, QByteArray::fromStdString(body));
+    QNetworkReply* reply = postToken(remoteplay::authorizationCodeBody(code));
     pending_ = reply;
-    watchTimeout(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, attempt, refresh] {
-        onTokenReply(reply, attempt, refresh);
-    });
-}
-
-void PsnLoginClient::fetchUserId(std::uint64_t attempt)
-{
-    if (attempt != attempt_)
-    {
-        return;
-    }
-
-    const std::string url =
-        std::format("{}/{}", remoteplay::kPsnTokenUrl, stored_.accessToken);
-    QNetworkRequest request{QUrl(QString::fromStdString(url))};
-    request.setRawHeader("Authorization",
-                         QByteArray::fromStdString(remoteplay::psnBasicAuthHeader()));
-
-    QNetworkReply* reply = network_->get(request);
-    pending_ = reply;
-    watchTimeout(reply);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, attempt] { onUserIdReply(reply, attempt); });
+            [this, reply, attempt] { onSignInTokenReply(reply, attempt); });
 }
 
-void PsnLoginClient::watchTimeout(QNetworkReply* reply)
+void PsnLoginClient::onSignInTokenReply(QNetworkReply* reply, std::uint64_t attempt)
 {
-    auto* timer = new QTimer(reply);
-    timer->setSingleShot(true);
-    timer->setInterval(kRequestTimeoutMs);
-    connect(timer, &QTimer::timeout, reply, [reply] {
-        if (reply->isFinished())
-        {
-            return;
-        }
-
-        reply->setProperty("timedOut", true);
-        reply->abort();
-    });
-    timer->start();
-}
-
-void PsnLoginClient::onTokenReply(QNetworkReply* reply, std::uint64_t attempt, bool refresh)
-{
-    const QByteArray body = reply->readAll();
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const bool timedOut = reply->property("timedOut").toBool();
-    const QNetworkReply::NetworkError error = reply->error();
-    const QString errorText = reply->errorString();
-    reply->deleteLater();
-
     if (pending_ == reply)
     {
         pending_ = nullptr;
     }
 
-    if (refresh)
-    {
-        if (attempt != attempt_)
-        {
-            return;
-        }
-
-        if (timedOut || status != kOkStatus)
-        {
-            spdlog::warn("The PSN token refresh failed (HTTP {}, {})", status,
-                         timedOut ? std::string("timed out") : errorText.toStdString());
-            return;
-        }
-
-        onRefreshedToken(textOf(body));
-        return;
-    }
+    const ReplyOutcome outcome = takeReply(reply);
 
     if (attempt != attempt_)
     {
         return;
     }
 
-    if (timedOut)
+    if (outcome.timedOut)
     {
         spdlog::warn("The PSN token request timed out");
         fail(Failure::Network);
         return;
     }
 
-    if (status == 0 && error != QNetworkReply::NoError)
+    if (outcome.unreachable)
     {
-        spdlog::warn("The PSN token request failed: {}", errorText.toStdString());
+        spdlog::warn("The PSN token request failed: {}", outcome.errorText.toStdString());
         fail(Failure::Network);
         return;
     }
 
-    if (status == kBadRequestStatus)
+    if (outcome.status == kBadRequestStatus)
     {
         spdlog::warn("The PSN refused the authorization code (HTTP 400)");
         fail(Failure::ExpiredCode);
         return;
     }
 
-    if (status != kOkStatus)
+    if (outcome.status != kOkStatus)
     {
-        spdlog::warn("The PSN token request failed (HTTP {})", status);
-        fail(status >= kServerErrorStatus ? Failure::Server : Failure::Rejected);
+        spdlog::warn("The PSN token request failed (HTTP {})", outcome.status);
+        fail(outcome.status >= kServerErrorStatus ? Failure::Server : Failure::Rejected);
         return;
     }
 
-    const auto tokens = remoteplay::parseTokenResponse(textOf(body));
+    const auto tokens = remoteplay::parseTokenResponse(textOf(outcome.body));
 
-    if (!tokens)
+    if (!tokens || tokens->refreshToken.empty())
     {
         spdlog::warn("The PSN token response has no usable tokens");
         fail(Failure::MalformedResponse);
         return;
     }
 
-    stored_.accessToken = tokens->accessToken;
+    signIn_ = tokensFrom(*tokens, {});
 
-    if (!tokens->refreshToken.empty())
-    {
-        stored_.refreshToken = tokens->refreshToken;
-    }
-
-    stored_.expiry = remoteplay::Clock::now() + tokens->expiresIn;
-
-    if (stored_.refreshToken.empty())
-    {
-        spdlog::warn("The PSN token response has no refresh token");
-        fail(Failure::MalformedResponse);
-        return;
-    }
-
-    if (!saveTokens())
-    {
-        fail(Failure::Storage);
-        return;
-    }
-
-    fetchUserId(attempt);
+    QNetworkReply* userReply = getUserInfo(signIn_.accessToken);
+    pending_ = userReply;
+    connect(userReply, &QNetworkReply::finished, this,
+            [this, userReply, attempt] { onSignInUserReply(userReply, attempt); });
 }
 
-void PsnLoginClient::onRefreshedToken(std::string_view body)
+void PsnLoginClient::onSignInUserReply(QNetworkReply* reply, std::uint64_t attempt)
 {
-    const auto tokens = remoteplay::parseTokenResponse(body);
-
-    if (!tokens)
-    {
-        spdlog::warn("The PSN token refresh returned an unexpected response");
-        return;
-    }
-
-    stored_.accessToken = tokens->accessToken;
-
-    if (!tokens->refreshToken.empty())
-    {
-        stored_.refreshToken = tokens->refreshToken;
-    }
-
-    stored_.expiry = remoteplay::Clock::now() + tokens->expiresIn;
-
-    if (!saveTokens())
-    {
-        return;
-    }
-
-    settings_.recordPsnSignIn(secondsOf(*stored_.expiry));
-    spdlog::info("PSN token refreshed; the access token expires at {}",
-                 formatExpiry(*stored_.expiry).toStdString());
-    scheduleRenewal();
-    emit accessTokenChanged();
-}
-
-void PsnLoginClient::onUserIdReply(QNetworkReply* reply, std::uint64_t attempt)
-{
-    const QByteArray body = reply->readAll();
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const bool timedOut = reply->property("timedOut").toBool();
-    const QNetworkReply::NetworkError error = reply->error();
-    const QString errorText = reply->errorString();
-    reply->deleteLater();
-
     if (pending_ == reply)
     {
         pending_ = nullptr;
     }
+
+    const ReplyOutcome outcome = takeReply(reply);
 
     if (attempt != attempt_)
     {
         return;
     }
 
-    if (timedOut)
+    if (outcome.timedOut || outcome.unreachable)
     {
-        spdlog::warn("The PSN account request timed out");
+        spdlog::warn("The PSN account request failed: {}",
+                     outcome.timedOut ? std::string("timed out")
+                                      : outcome.errorText.toStdString());
         fail(Failure::Network);
         return;
     }
 
-    if (status == 0 && error != QNetworkReply::NoError)
+    if (outcome.status != kOkStatus)
     {
-        spdlog::warn("The PSN account request failed: {}", errorText.toStdString());
-        fail(Failure::Network);
+        spdlog::warn("The PSN refused the account request (HTTP {})", outcome.status);
+        fail(outcome.status >= kServerErrorStatus ? Failure::Server : Failure::Rejected);
         return;
     }
 
-    if (status >= kServerErrorStatus)
-    {
-        spdlog::warn("The PSN account request failed (HTTP {})", status);
-        fail(Failure::Server);
-        return;
-    }
+    const std::optional<AccountName> named = accountNamed(outcome.body);
 
-    if (status != kOkStatus)
+    if (!named)
     {
-        spdlog::warn("The PSN refused the account request (HTTP {})", status);
-        fail(Failure::Rejected);
-        return;
-    }
-
-    const auto userId = remoteplay::parseUserIdResponse(textOf(body));
-
-    if (!userId)
-    {
-        spdlog::warn("The PSN account response has no user ID");
+        spdlog::warn("The PSN account response has no usable user ID");
         fail(Failure::MalformedResponse);
         return;
     }
 
-    const auto accountId = remoteplay::accountIdFromUserId(*userId);
-
-    if (!accountId)
-    {
-        spdlog::warn("The PSN user ID is not a number");
-        fail(Failure::MalformedResponse);
-        return;
-    }
-
-    succeed(*accountId);
+    succeed({.accountId = named->accountId, .onlineId = named->onlineId, .tokens = signIn_});
 }
 
-void PsnLoginClient::succeed(const remoteplay::AccountId& accountId)
+void PsnLoginClient::succeed(PsnAccount account)
 {
-    accountId_ = QString::fromStdString(remoteplay::formatAccountId(accountId));
+    const QString key = QString::fromStdString(keyOf(account));
+    const Clock::time_point expiry = *account.tokens.expiry;
+    accounts_ = remoteplay::withSignIn(std::move(accounts_), std::move(account));
 
-    if (stored_.expiry)
+    if (!commitAccounts())
     {
-        expiryText_ = formatExpiry(*stored_.expiry);
-        settings_.recordPsnSignIn(secondsOf(*stored_.expiry));
+        fail(Failure::Storage);
+        return;
     }
 
-    spdlog::info("PSN sign-in completed; the access token expires at {}",
-                 expiryText_.toStdString());
+    accountId_ = key;
+    expiryText_ = formatExpiry(expiry);
+    spdlog::info("PSN sign-in completed; {} account(s) signed in, the new access token expires "
+                 "at {}",
+                 accounts_.size(), expiryText_.toStdString());
     scheduleRenewal();
     setState(State::Succeeded);
-    emit accessTokenChanged();
 }
 
 void PsnLoginClient::fail(Failure failure)
@@ -589,23 +560,276 @@ void PsnLoginClient::abortPending()
     reply->abort();
 }
 
-bool PsnLoginClient::saveTokens()
+void PsnLoginClient::scheduleRenewal()
 {
+    std::optional<Clock::time_point> next;
+
+    for (const PsnAccount& account : accounts_)
+    {
+        if (!account.tokens.expiry || busy_.contains(keyOf(account)))
+        {
+            continue;
+        }
+
+        const Clock::time_point renewal = *account.tokens.expiry - kRenewalMargin;
+
+        if (!next || renewal < *next)
+        {
+            next = renewal;
+        }
+    }
+
+    if (!next)
+    {
+        renewal_.stop();
+        return;
+    }
+
+    const auto untilRenewal =
+        std::chrono::duration_cast<std::chrono::milliseconds>(*next - Clock::now());
+    const auto wait = std::max(untilRenewal, std::chrono::milliseconds(0));
+    renewal_.start(static_cast<int>(wait.count()));
+}
+
+void PsnLoginClient::renewDueTokens()
+{
+    const auto now = Clock::now();
+    std::vector<std::string> due;
+
+    for (const PsnAccount& account : accounts_)
+    {
+        const bool expiring =
+            !account.tokens.expiry || *account.tokens.expiry - kRenewalMargin <= now;
+
+        if (expiring && !busy_.contains(keyOf(account)))
+        {
+            due.push_back(keyOf(account));
+        }
+    }
+
+    for (const std::string& key : due)
+    {
+        refreshAccount(key);
+    }
+
+    scheduleRenewal();
+}
+
+void PsnLoginClient::refreshAccount(const std::string& key)
+{
+    const PsnAccount* account = findAccount(key);
+
+    if (account == nullptr)
+    {
+        return;
+    }
+
+    busy_.insert(key);
+    spdlog::info("Renewing a PSN sign-in");
+
+    QNetworkReply* reply = postToken(remoteplay::refreshTokenBody(account->tokens.refreshToken));
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, key] { onRefreshReply(reply, key); });
+}
+
+void PsnLoginClient::onRefreshReply(QNetworkReply* reply, const std::string& key)
+{
+    const ReplyOutcome outcome = takeReply(reply);
+    busy_.erase(key);
+    PsnAccount* account = findAccount(key);
+
+    if (account == nullptr)
+    {
+        return;
+    }
+
+    if (transientFailure(outcome))
+    {
+        spdlog::warn("Renewing a PSN sign-in failed (HTTP {}, {}); trying again in a minute",
+                     outcome.status,
+                     outcome.timedOut ? std::string("timed out") : outcome.errorText.toStdString());
+        renewal_.start(kRenewalRetryMs);
+        return;
+    }
+
+    if (outcome.status != kOkStatus)
+    {
+        spdlog::warn("The PSN refused to renew a sign-in (HTTP {}); it must be signed in again",
+                     outcome.status);
+        // Without an expiry it no longer sets the renewal timer, so it isn't
+        // renewed again at once; it is tried only alongside the others.
+        account->tokens.expiry.reset();
+        commitAccounts();
+        scheduleRenewal();
+        return;
+    }
+
+    const auto tokens = remoteplay::parseTokenResponse(textOf(outcome.body));
+
+    if (!tokens)
+    {
+        spdlog::warn("The PSN's renewal answer has no usable tokens; trying again in a minute");
+        renewal_.start(kRenewalRetryMs);
+        return;
+    }
+
+    account->tokens = tokensFrom(*tokens, account->tokens.refreshToken);
+    spdlog::info("A PSN sign-in was renewed until {}",
+                 formatExpiry(*account->tokens.expiry).toStdString());
+
+    if (!account->accountId)
+    {
+        identifyAccount(key);
+    }
+
+    commitAccounts();
+    scheduleRenewal();
+}
+
+void PsnLoginClient::identifyAccount(const std::string& key)
+{
+    const PsnAccount* account = findAccount(key);
+
+    if (account == nullptr || busy_.contains(key))
+    {
+        return;
+    }
+
+    busy_.insert(key);
+    QNetworkReply* reply = getUserInfo(account->tokens.accessToken);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, key] { onIdentifyReply(reply, key); });
+}
+
+void PsnLoginClient::onIdentifyReply(QNetworkReply* reply, const std::string& key)
+{
+    const ReplyOutcome outcome = takeReply(reply);
+    busy_.erase(key);
+    PsnAccount* account = findAccount(key);
+
+    if (account == nullptr)
+    {
+        return;
+    }
+
+    const std::optional<AccountName> named =
+        outcome.status == kOkStatus ? accountNamed(outcome.body) : std::nullopt;
+
+    if (!named)
+    {
+        spdlog::warn("The PSN didn't say whose an earlier sign-in is (HTTP {}); asking again "
+                     "after its next renewal",
+                     outcome.status);
+        return;
+    }
+
+    const bool alreadySignedIn =
+        std::ranges::contains(accounts_, std::optional(named->accountId), &PsnAccount::accountId);
+
+    if (alreadySignedIn)
+    {
+        std::erase_if(accounts_, [](const PsnAccount& signIn) { return !signIn.accountId; });
+    }
+    else
+    {
+        account->accountId = named->accountId;
+        account->onlineId = named->onlineId;
+    }
+
+    spdlog::info("An earlier PSN sign-in now knows its account");
+    commitAccounts();
+}
+
+PsnAccount* PsnLoginClient::findAccount(const std::string& key)
+{
+    const auto account = std::ranges::find_if(accounts_, [&key](const PsnAccount& candidate)
+                                              { return keyOf(candidate) == key; });
+
+    return account == accounts_.end() ? nullptr : &*account;
+}
+
+QNetworkReply* PsnLoginClient::postToken(const std::string& body)
+{
+    QNetworkRequest request{QUrl(QString::fromStdString(std::string(remoteplay::kPsnTokenUrl)))};
+    request.setRawHeader("Authorization",
+                         QByteArray::fromStdString(remoteplay::psnBasicAuthHeader()));
+    request.setHeader(QNetworkRequest::ContentTypeHeader,
+                      QStringLiteral("application/x-www-form-urlencoded"));
+
+    QNetworkReply* reply = network_->post(request, QByteArray::fromStdString(body));
+    watchTimeout(reply);
+
+    return reply;
+}
+
+QNetworkReply* PsnLoginClient::getUserInfo(const std::string& accessToken)
+{
+    const std::string url = std::format("{}/{}", remoteplay::kPsnTokenUrl, accessToken);
+    QNetworkRequest request{QUrl(QString::fromStdString(url))};
+    request.setRawHeader("Authorization",
+                         QByteArray::fromStdString(remoteplay::psnBasicAuthHeader()));
+
+    QNetworkReply* reply = network_->get(request);
+    watchTimeout(reply);
+
+    return reply;
+}
+
+void PsnLoginClient::watchTimeout(QNetworkReply* reply)
+{
+    auto* timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    timer->setInterval(kRequestTimeoutMs);
+    connect(timer, &QTimer::timeout, reply, [reply] {
+        if (reply->isFinished())
+        {
+            return;
+        }
+
+        reply->setProperty("timedOut", true);
+        reply->abort();
+    });
+    timer->start();
+}
+
+bool PsnLoginClient::commitAccounts()
+{
+    std::optional<Clock::time_point> soonest;
+
+    for (const PsnAccount& account : accounts_)
+    {
+        if (account.tokens.expiry && (!soonest || *account.tokens.expiry < *soonest))
+        {
+            soonest = account.tokens.expiry;
+        }
+    }
+
+    if (accounts_.empty())
+    {
+        settings_.recordPsnSignOut();
+    }
+    else
+    {
+        settings_.recordPsnSignIn(soonest ? std::optional(secondsOf(*soonest)) : std::nullopt);
+    }
+
+    emit accountsChanged();
+
     if (!store_)
     {
         return true;
     }
 
-    if (const auto saved = store_->save(stored_); !saved)
+    if (const auto saved = store_->save(accounts_); !saved)
     {
-        spdlog::error("Cannot save the PSN tokens: {}", saved.error());
+        spdlog::error("Cannot save the PSN sign-ins: {}", saved.error());
         return false;
     }
 
     return true;
 }
 
-QString PsnLoginClient::formatExpiry(remoteplay::Clock::time_point time)
+QString PsnLoginClient::formatExpiry(Clock::time_point time)
 {
     const QDateTime dateTime = QDateTime::fromSecsSinceEpoch(secondsOf(time));
     const QLocale locale(QLocale::Portuguese, QLocale::Brazil);

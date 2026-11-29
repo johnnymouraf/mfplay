@@ -5,6 +5,7 @@
 #include "remoteplay/ConsoleDiscovery.h"
 #include "remoteplay/ConsoleWake.h"
 #include "remoteplay/HostAddress.h"
+#include "remoteplay/PsnAccounts.h"
 #include "remoteplay/PsnPairing.h"
 #include "remoteplay/PsnPolicy.h"
 
@@ -129,14 +130,15 @@ ConsolesController::ConsolesController(bool remotePlayReady,
     }
 
     connect(&stream_, &StreamController::streamStarted, this, &ConsolesController::markPlayed);
-    connect(&psnLogin_, &PsnLoginClient::accessTokenChanged, this,
+    connect(&psnLogin_, &PsnLoginClient::accountsChanged, this,
             &ConsolesController::refreshPsnDevices);
-    connect(&psnLogin_, &PsnLoginClient::accessTokenChanged, this,
+    connect(&psnLogin_, &PsnLoginClient::accountsChanged, this,
             &ConsolesController::psnSignedInChanged);
     connect(&psnClient_, &PsnDevicesClient::devicesListed, this,
             &ConsolesController::onPsnDevicesListed);
 
-    stream_.setAccessTokenSource([this] { return psnLogin_.validAccessToken(); });
+    stream_.setAccessTokenSource([this](const remoteplay::AccountId& accountId)
+                                 { return psnLogin_.accessTokenFor(accountId); });
 
     clockTimer_.setInterval(kClockInterval);
     connect(&clockTimer_, &QTimer::timeout, this, &ConsolesController::refreshModel);
@@ -244,6 +246,7 @@ QString ConsolesController::storePairing(const QString& key,
     }
 
     console->credentials = paired.credentials;
+    console->pairedAccount = accountId;
     console->serverMac = paired.serverMac;
     const std::string pairedKey = remoteplay::consoleKey(*console);
 
@@ -474,7 +477,10 @@ void ConsolesController::playLocal(const QString& key, remoteplay::StreamRole ro
 
 bool ConsolesController::psnSignedIn() const
 {
-    return !psnLogin_.validAccessToken().empty();
+    const auto now = Clock::now();
+
+    return std::ranges::any_of(psnLogin_.accounts(), [now](const remoteplay::PsnAccount& account)
+                               { return !remoteplay::validAccessToken(account, now).empty(); });
 }
 
 bool ConsolesController::playOverInternet(const QString& key)
@@ -496,10 +502,10 @@ void ConsolesController::pairOverInternet(const QString& key)
         return;
     }
 
-    const std::string token = psnLogin_.validAccessToken();
-    const std::optional<remoteplay::AccountId> psnAccount = psnAccountId();
+    const remoteplay::AccountId psnAccount = device->account;
+    const std::string token = psnLogin_.accessTokenFor(psnAccount);
 
-    if (token.empty() || !psnAccount)
+    if (token.empty())
     {
         spdlog::warn("Cannot pair {} over the internet: no valid PSN sign-in",
                      key.toStdString());
@@ -519,11 +525,11 @@ void ConsolesController::pairOverInternet(const QString& key)
             .psn = remoteplay::PsnTarget{
                 .duid = device->duid,
                 .accessToken = token,
-                .accountId = *psnAccount,
+                .accountId = psnAccount,
             },
         },
         [self = QPointer<ConsolesController>(this), deviceName = device->name,
-         accountId = *psnAccount](const remoteplay::PairedConsole& paired)
+         accountId = psnAccount](const remoteplay::PairedConsole& paired)
         {
             if (self)
             {
@@ -537,7 +543,7 @@ void ConsolesController::storeRegistration(const remoteplay::PairedConsole& pair
                                            const remoteplay::AccountId& accountId)
 {
     const std::string hostId = remoteplay::hostIdFromMac(paired.serverMac);
-    const auto saved = std::ranges::find(file_.consoles, hostId, &SavedConsole::hostId);
+    auto saved = std::ranges::find(file_.consoles, hostId, &SavedConsole::hostId);
 
     if (saved != file_.consoles.end())
     {
@@ -545,10 +551,12 @@ void ConsolesController::storeRegistration(const remoteplay::PairedConsole& pair
     }
     else
     {
-        file_.consoles.push_back(
-            remoteplay::withPsnRegistration(SavedConsole{}, paired, deviceName));
+        SavedConsole registered =
+            remoteplay::withPsnRegistration(SavedConsole{}, paired, deviceName);
+        saved = file_.consoles.insert(file_.consoles.end(), std::move(registered));
     }
 
+    saved->pairedAccount = accountId;
     file_.accountId = accountId;
     emit savedAccountIdChanged();
     saveFile();
@@ -558,17 +566,12 @@ void ConsolesController::storeRegistration(const remoteplay::PairedConsole& pair
                 u"Ele já aparece na lista de consoles e pode ser jogado pela internet."_s);
 }
 
-std::optional<remoteplay::AccountId> ConsolesController::psnAccountId() const
+std::optional<remoteplay::AccountId> ConsolesController::pairedAccountOf(
+    const SavedConsole& console) const
 {
-    // The sign-in's token lists the devices of its own account, so its ID wins.
-    const auto signedIn = remoteplay::parseAccountId(psnLogin_.accountId().toStdString());
-
-    if (signedIn)
-    {
-        return *signedIn;
-    }
-
-    return file_.accountId;
+    // A pairing made before the account was kept per console used the last
+    // account any pairing used.
+    return console.pairedAccount ? console.pairedAccount : file_.accountId;
 }
 
 const PsnDevice* ConsolesController::findUnpairedPsn(const QString& key) const
@@ -588,11 +591,16 @@ std::optional<remoteplay::PsnTarget> ConsolesController::psnTargetFor(const QStr
 {
     const SavedConsole* console = findSaved(key);
     const std::optional<std::string> duid = psnDuid(key);
-    std::string token = psnLogin_.validAccessToken();
 
-    const std::optional<remoteplay::AccountId> accountId = psnAccountId();
+    if (console == nullptr || !console->credentials || !duid)
+    {
+        return std::nullopt;
+    }
 
-    if (console == nullptr || !console->credentials || !duid || token.empty() || !accountId)
+    const std::optional<remoteplay::AccountId> accountId = pairedAccountOf(*console);
+    std::string token = accountId ? psnLogin_.accessTokenFor(*accountId) : std::string();
+
+    if (token.empty())
     {
         return std::nullopt;
     }
@@ -893,7 +901,20 @@ void ConsolesController::logChanges(const std::vector<DiscoveredHost>& hosts) co
 
 void ConsolesController::refreshPsnDevices()
 {
-    psnClient_.refresh(psnLogin_.validAccessToken());
+    const auto now = Clock::now();
+    std::vector<PsnDevicesClient::Account> accounts;
+
+    for (const remoteplay::PsnAccount& account : psnLogin_.accounts())
+    {
+        std::string token = remoteplay::validAccessToken(account, now);
+
+        if (account.accountId && !token.empty())
+        {
+            accounts.push_back({.accountId = *account.accountId, .accessToken = std::move(token)});
+        }
+    }
+
+    psnClient_.refresh(std::move(accounts));
 }
 
 void ConsolesController::onPsnDevicesListed(std::vector<remoteplay::PsnDevice> devices)

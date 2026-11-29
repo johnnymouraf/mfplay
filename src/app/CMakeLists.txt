@@ -139,6 +139,7 @@ qt_add_qml_module(mfplay
         qml/settings/AudioSettings.qml
         qml/settings/ControllerSettings.qml
         qml/settings/NetworkSettings.qml
+        qml/settings/PsnAccountRow.qml
         qml/settings/RtxSettings.qml
         qml/settings/SectionHeader.qml
         qml/settings/SettingsPage.qml

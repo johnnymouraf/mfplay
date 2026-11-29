@@ -37,6 +37,7 @@ ConsoleFile sampleFile()
     paired.credentials = fakeCredentials();
     paired.lastPlayed = Clock::time_point(std::chrono::seconds(1'790'000'000));
     paired.lastSeen = Clock::time_point(std::chrono::seconds(1'790'000'500));
+    paired.pairedAccount = AccountId{8, 7, 6, 5, 4, 3, 2, 1};
 
     SavedConsole manual;
     manual.manualHost = "ps5.local";
@@ -103,6 +104,7 @@ TEST_CASE("The console store keeps the keys and the account ID encrypted on disk
     CHECK(text.find(encodeBase64(credentials.registKey)) == std::string::npos);
     CHECK(text.find(encodeBase64(credentials.rpKey)) == std::string::npos);
     CHECK(text.find(encodeBase64(*file.accountId)) == std::string::npos);
+    CHECK(text.find(encodeBase64(*file.consoles.front().pairedAccount)) == std::string::npos);
 }
 
 TEST_CASE("The console store writes nothing when a secret can't be encrypted")
@@ -124,6 +126,7 @@ TEST_CASE("A console whose keys can't be decrypted loads unpaired")
     REQUIRE(loaded->consoles.size() == 2);
     CHECK(loaded->consoles.front().hostId == "001122334455");
     CHECK_FALSE(loaded->consoles.front().credentials.has_value());
+    CHECK_FALSE(loaded->consoles.front().pairedAccount.has_value());
     CHECK_FALSE(loaded->accountId.has_value());
 }
 

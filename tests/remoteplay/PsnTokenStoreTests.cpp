@@ -2,9 +2,11 @@
 #include "remoteplay/PsnTokenStore.h"
 #include "remoteplay/SecretProtector.h"
 
+#include <format>
 #include <span>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -13,14 +15,31 @@ using namespace mfplay::remoteplay;
 namespace
 {
 
-// Made-up tokens; real ones never go into the repository.
-PsnTokens fakeTokens()
+// Made-up tokens, IDs and names; real ones never go into the repository.
+std::vector<PsnAccount> fakeAccounts()
 {
-    return PsnTokens{
-        .accessToken = "access-token-fake-1",
-        .refreshToken = "refresh-token-fake-2",
-        .expiry = Clock::time_point(std::chrono::seconds(1'792'000'000)),
+    const PsnAccount main{
+        .accountId = AccountId{1, 2, 3, 4, 5, 6, 7, 8},
+        .onlineId = "fake-player-one",
+        .tokens =
+            {
+                .accessToken = "access-token-fake-1",
+                .refreshToken = "refresh-token-fake-2",
+                .expiry = Clock::time_point(std::chrono::seconds(1'792'000'000)),
+            },
     };
+    const PsnAccount second{
+        .accountId = AccountId{8, 7, 6, 5, 4, 3, 2, 1},
+        .onlineId = {},
+        .tokens =
+            {
+                .accessToken = "access-token-fake-3",
+                .refreshToken = "refresh-token-fake-4",
+                .expiry = std::nullopt,
+            },
+    };
+
+    return {main, second};
 }
 
 SecretResult refuse(std::span<const std::uint8_t>)
@@ -50,48 +69,50 @@ std::span<const std::uint8_t> bytesOf(std::string_view text)
 
 } // namespace
 
-TEST_CASE("The token store gives back the tokens it saved")
+TEST_CASE("The token store gives back every account it saved")
 {
-    const PsnTokens tokens = fakeTokens();
+    const std::vector<PsnAccount> accounts = fakeAccounts();
     const SecretProtector protector = passThroughProtector();
     std::stringstream stream;
 
-    REQUIRE(writePsnTokens(tokens, stream, protector));
-    const auto loaded = readPsnTokens(stream, protector);
+    REQUIRE(writePsnAccounts(accounts, stream, protector));
+    const auto loaded = readPsnAccounts(stream, protector);
 
     REQUIRE(loaded);
-    CHECK(*loaded == tokens);
+    CHECK(*loaded == accounts);
 }
 
-TEST_CASE("The token store keeps the tokens and the expiry encrypted on disk")
+TEST_CASE("The token store keeps the tokens, IDs and names encrypted on disk")
 {
-    const PsnTokens tokens = fakeTokens();
+    const std::vector<PsnAccount> accounts = fakeAccounts();
+    const PsnAccount& main = accounts.front();
     std::stringstream stream;
 
-    REQUIRE(writePsnTokens(tokens, stream, platformSecretProtector()));
+    REQUIRE(writePsnAccounts(accounts, stream, platformSecretProtector()));
     const std::string text = stream.str();
 
     CHECK(text.find("\"accessToken\"") != std::string::npos);
-    CHECK(text.find(tokens.accessToken) == std::string::npos);
-    CHECK(text.find(tokens.refreshToken) == std::string::npos);
-    CHECK(text.find(encodeBase64(bytesOf(tokens.accessToken))) == std::string::npos);
-    CHECK(text.find(encodeBase64(bytesOf(tokens.refreshToken))) == std::string::npos);
+    CHECK(text.find(main.tokens.accessToken) == std::string::npos);
+    CHECK(text.find(main.tokens.refreshToken) == std::string::npos);
+    CHECK(text.find(main.onlineId) == std::string::npos);
+    CHECK(text.find(encodeBase64(bytesOf(main.tokens.accessToken))) == std::string::npos);
+    CHECK(text.find(encodeBase64(*main.accountId)) == std::string::npos);
 }
 
-TEST_CASE("The token store writes nothing when a token can't be encrypted")
+TEST_CASE("The token store writes nothing when a secret can't be encrypted")
 {
     std::stringstream stream;
 
-    CHECK_FALSE(writePsnTokens(fakeTokens(), stream, refusingProtector()));
+    CHECK_FALSE(writePsnAccounts(fakeAccounts(), stream, refusingProtector()));
     CHECK(stream.str().empty());
 }
 
 TEST_CASE("The token store refuses a file it can't decrypt")
 {
     std::stringstream stream;
-    REQUIRE(writePsnTokens(fakeTokens(), stream, passThroughProtector()));
+    REQUIRE(writePsnAccounts(fakeAccounts(), stream, passThroughProtector()));
 
-    CHECK_FALSE(readPsnTokens(stream, refusingProtector()));
+    CHECK_FALSE(readPsnAccounts(stream, refusingProtector()));
 }
 
 TEST_CASE("The token store rejects a corrupt, foreign or incomplete file")
@@ -99,24 +120,40 @@ TEST_CASE("The token store rejects a corrupt, foreign or incomplete file")
     const SecretProtector protector = passThroughProtector();
 
     for (const std::string& text :
-         {std::string("not json"), std::string(R"({"version":2})"),
-          std::string(R"({"version":1,"accessToken":"eA=="})")})
+         {std::string("not json"), std::string(R"({"version":3,"accounts":[]})"),
+          std::string(R"({"version":2})"),
+          std::string(R"({"version":2,"accounts":[{"accessToken":"eA=="}]})")})
     {
         std::istringstream input(text);
-        CHECK_FALSE(readPsnTokens(input, protector));
+        CHECK_FALSE(readPsnAccounts(input, protector));
     }
 }
 
-TEST_CASE("The token store keeps the sign-in without an expiry")
+TEST_CASE("The token store reads the single sign-in of version 1 as an account without its ID")
 {
-    PsnTokens tokens = fakeTokens();
-    tokens.expiry = std::nullopt;
+    const std::string accessToken = encodeBase64(bytesOf("access-token-fake-1"));
+    const std::string refreshToken = encodeBase64(bytesOf("refresh-token-fake-2"));
+    const std::string text = std::format(
+        R"({{"version":1,"accessToken":"{}","refreshToken":"{}"}})", accessToken, refreshToken);
+    std::istringstream input(text);
+
+    const auto loaded = readPsnAccounts(input, passThroughProtector());
+
+    REQUIRE(loaded);
+    REQUIRE(loaded->size() == 1);
+    CHECK_FALSE(loaded->front().accountId.has_value());
+    CHECK(loaded->front().tokens.accessToken == "access-token-fake-1");
+    CHECK(loaded->front().tokens.refreshToken == "refresh-token-fake-2");
+}
+
+TEST_CASE("The token store saves an empty list once every account is forgotten")
+{
     const SecretProtector protector = passThroughProtector();
     std::stringstream stream;
 
-    REQUIRE(writePsnTokens(tokens, stream, protector));
-    const auto loaded = readPsnTokens(stream, protector);
+    REQUIRE(writePsnAccounts({}, stream, protector));
+    const auto loaded = readPsnAccounts(stream, protector);
 
     REQUIRE(loaded);
-    CHECK(*loaded == tokens);
+    CHECK(loaded->empty());
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "remoteplay/AccountId.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -76,6 +78,9 @@ struct SavedConsole
     std::optional<Credentials> credentials;
     std::optional<Clock::time_point> lastPlayed;
     std::optional<Clock::time_point> lastSeen;
+    // The PSN account it was paired with, whose sign-in its PSN routes use;
+    // absent for a pairing made before MFPlay kept it.
+    std::optional<AccountId> pairedAccount;
 
     bool operator==(const SavedConsole&) const = default;
 };

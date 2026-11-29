@@ -91,8 +91,18 @@ enum class UserInfoError
     MissingUserId,
 };
 
-// The user ID from the token info endpoint, which the account ID comes from.
-[[nodiscard]] std::expected<std::string, UserInfoError> parseUserIdResponse(
+// Who a token belongs to, from the token info endpoint.
+struct PsnUserInfo
+{
+    // The account ID comes from it.
+    std::string userId;
+    // The PSN name; empty when the endpoint leaves it out.
+    std::string onlineId;
+
+    bool operator==(const PsnUserInfo&) const = default;
+};
+
+[[nodiscard]] std::expected<PsnUserInfo, UserInfoError> parseUserInfoResponse(
     std::string_view json);
 
 // The pairing's Account ID: the user ID's 8 little-endian bytes, Base64.

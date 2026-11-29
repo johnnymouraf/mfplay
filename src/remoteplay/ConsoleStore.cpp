@@ -140,6 +140,18 @@ std::expected<Json, std::string> consoleToJson(const SavedConsole& console,
         entry["rpKeyType"] = console.credentials->rpKeyType;
     }
 
+    if (console.pairedAccount)
+    {
+        const auto pairedAccount = sealSecret(*console.pairedAccount, protector);
+
+        if (!pairedAccount)
+        {
+            return std::unexpected(pairedAccount.error());
+        }
+
+        entry["pairedAccount"] = *pairedAccount;
+    }
+
     if (console.lastPlayed)
     {
         entry["lastPlayed"] = toSeconds(*console.lastPlayed);
@@ -198,6 +210,17 @@ SavedConsole consoleFromJson(const Json& entry, const SecretProtector& protector
     };
 
     console.credentials = credentialsFromJson(entry, protector, console.hostId);
+
+    if (console.credentials && entry.contains("pairedAccount"))
+    {
+        const auto pairedAccount =
+            openSecret<kAccountIdSize>(entry.at("pairedAccount").get<std::string>(), protector);
+
+        if (pairedAccount)
+        {
+            console.pairedAccount = *pairedAccount;
+        }
+    }
 
     if (entry.contains("lastPlayed"))
     {

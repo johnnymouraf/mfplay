@@ -219,8 +219,11 @@ public:
     // The keycap label the Controles screen shows.
     Q_INVOKABLE QString bindingLabel(const QString& binding) const;
 
-    // Records a PSN sign-in; settings.json keeps only its state and expiry.
+    // Records the PSN sign-ins; settings.json keeps only whether there is one
+    // and the soonest expiry.
     void recordPsnSignIn(std::optional<std::int64_t> tokenExpiry);
+    // Records that no PSN account is signed in anymore.
+    void recordPsnSignOut();
 
     // This PC's PSN identifier: generated and saved the first time, the same
     // afterwards. Empty when it can't be generated.
