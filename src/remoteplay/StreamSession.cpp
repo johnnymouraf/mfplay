@@ -208,6 +208,9 @@ struct StreamSession::State
 
     std::atomic<std::uint32_t> audioChannels{2};
     std::mutex microphoneMutex;
+    // Held while a captured frame goes out, so closing the microphone can wait
+    // for the one in flight.
+    std::mutex microphoneSendMutex;
     bool microphoneMuted = false;
     bool microphoneConnected = false;
     std::atomic<bool> controlConnected{false};
@@ -258,6 +261,7 @@ struct StreamSession::State
     void startInput();
     void inputLoop(const std::stop_token& stop);
     void connectMicrophone();
+    void closeMicrophone();
     void applyMicrophoneState();
     void handleMicrophoneLost();
     void encodeMicrophone(std::span<const std::int16_t> frames);
@@ -758,8 +762,24 @@ void StreamSession::State::handleMicrophoneLost()
                  "O microfone foi removido e o chat ficou mudo até ele voltar.");
 }
 
+// chiaki's stream connection destroys the locks its sender takes when it
+// closes, so a frame sent after the session ended crashes; the capture keeps
+// running until the session object goes away.
+void StreamSession::State::closeMicrophone()
+{
+    {
+        const std::scoped_lock lock(microphoneMutex);
+        controlConnected = false;
+        microphoneActive = false;
+    }
+
+    const std::scoped_lock sending(microphoneSendMutex);
+}
+
 void StreamSession::State::encodeMicrophone(std::span<const std::int16_t> frames)
 {
+    const std::scoped_lock sending(microphoneSendMutex);
+
     if (!microphoneActive.load() || frames.size() < kMicrophoneChannels * kMicrophoneFrameSize)
     {
         return;
@@ -883,6 +903,8 @@ void StreamSession::State::handle(const ChiakiEvent& event)
 
     case CHIAKI_EVENT_QUIT:
     {
+        closeMicrophone();
+
         // chiaki quits without a REGIST when the registration failed, or when
         // the console didn't answer within its own wait, which it reports as a
         // stop.
