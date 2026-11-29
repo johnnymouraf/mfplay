@@ -1,5 +1,18 @@
 # Issues
 
+## Contents
+
+- [Discovery gets no answers until the firewall allows the app](#discovery-gets-no-answers-until-the-firewall-allows-the-app)
+- [A focused console card is cut off after shrinking the window](#a-focused-console-card-is-cut-off-after-shrinking-the-window)
+- [Direct discovery query drops the card when the console answers on one port only](#direct-discovery-query-drops-the-card-when-the-console-answers-on-one-port-only)
+- [A paired but switched-off DualSense shows up as a gamepad for half a second](#a-paired-but-switched-off-dualsense-shows-up-as-a-gamepad-for-half-a-second)
+- [A paired but sleeping DualSense isn't listed by SDL while Windows lists it](#a-paired-but-sleeping-dualsense-isnt-listed-by-sdl-while-windows-lists-it)
+- [Parallel test runs share the owner's settings and logs](#parallel-test-runs-share-the-owners-settings-and-logs)
+- [Reflex reports no effective low-latency in --play-file](#reflex-reports-no-effective-low-latency-in---play-file)
+- [The first DLSS feature creation stalls for about two seconds](#the-first-dlss-feature-creation-stalls-for-about-two-seconds)
+- [The NVIDIA driver still faults releasing pictures the optical flow read](#the-nvidia-driver-still-faults-releasing-pictures-the-optical-flow-read)
+- [The pairing dialog fills the last paired account, not the signed-in one](#the-pairing-dialog-fills-the-last-paired-account-not-the-signed-in-one)
+
 ## Discovery gets no answers until the firewall allows the app
 
 - **Where:** console discovery (`src/remoteplay/ConsoleDiscovery.cpp`) on a
@@ -98,3 +111,18 @@
   flow read is released. Since step 1.8 the release runs on the render thread
   behind a guard: the app survives, and each picture logs one `[critical]`
   line. Seen on 2026-11-22 and 2026-11-23; a driver update may remove it.
+
+## The pairing dialog fills the last paired account, not the signed-in one
+
+- **Where:** `src/app/qml/consoles/PairingDialog.qml`, which opens with
+  `consoles.savedAccountId`, and `PsnLoginClient`, which keeps the sign-in's
+  account ID only in memory and clears it in `reset()`.
+- **Steps:** pair a console with PSN account A; sign in to the PSN with account
+  B; restart the app; forget the console and open Parear; on the PS5, logged
+  in as B, generate the PIN; confirm with the Account ID the dialog filled in.
+- **Expected:** the field holds B's Account ID, the signed-in account's, or
+  says whose ID it is.
+- **Actual:** it holds A's, from the last pairing, and the PS5 answers
+  "Invalid PSN ID" (the dialog shows "O PS5 não reconheceu o Account ID"). The
+  PSN routes share the gap: `ConsolesController::psnAccountId()` falls back to
+  the saved account A while the stored token is B's.
